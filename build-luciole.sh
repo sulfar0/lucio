@@ -5,8 +5,9 @@ REPO="${LUCIOLE_REPO:-noctalia-dev/luciole}"
 APP_NAME="${LUCIOLE_APP_NAME:-File Manager}"
 CHOOSER_NAME="${LUCIOLE_CHOOSER_NAME:-File Chooser}"
 ICON_NAME="${LUCIOLE_ICON_NAME:-system-file-manager}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 
-for command_name in curl tar python3 meson ninja; do
+for command_name in curl python3 makepkg pacman; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     printf 'ERROR: Required command not found: %s\n' "$command_name" >&2
     exit 1
@@ -18,8 +19,12 @@ if (( EUID != 0 )) && ! command -v sudo >/dev/null 2>&1; then
   exit 1
 fi
 
+if (( EUID == 0 )); then
+  printf 'ERROR: makepkg must not be run as root. Run this script as a regular user.\n' >&2
+  exit 1
+fi
+
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/luciole-build.XXXXXX")"
-SOURCE_DIR="$WORK_DIR/source"
 
 cleanup() {
   if [[ "${LUCIOLE_KEEP_BUILD:-0}" == 1 ]]; then
@@ -62,57 +67,58 @@ PY
 )"
 printf '==> Latest release: %s\n' "$LATEST_TAG"
 
-ARCHIVE="$WORK_DIR/luciole.tar.gz"
-mkdir -p "$SOURCE_DIR"
-printf '==> Downloading source archive...\n'
-curl --fail --silent --show-error --location --retry 3 \
-  "https://github.com/${REPO}/archive/refs/tags/${LATEST_TAG}.tar.gz" \
-  --output "$ARCHIVE"
-tar -xzf "$ARCHIVE" --strip-components=1 -C "$SOURCE_DIR"
+if [[ "$LATEST_TAG" == [vV]* ]]; then
+  PKGVER="${LATEST_TAG:1}"
+else
+  PKGVER="$LATEST_TAG"
+fi
+if [[ ! "$LATEST_TAG" =~ ^[vV]?[0-9A-Za-z._+-]+$ || ! "$PKGVER" =~ ^[0-9][A-Za-z0-9._+]*$ ]]; then
+  printf 'ERROR: Latest Luciole tag is not a valid Arch package version: %s\n' "$LATEST_TAG" >&2
+  exit 1
+fi
 
-printf '==> Applying Radova desktop name and icon...\n'
-python3 - "$SOURCE_DIR" "$APP_NAME" "$CHOOSER_NAME" "$ICON_NAME" <<'PY'
-from pathlib import Path
-import sys
+cp -- "$SCRIPT_DIR/PKGBUILD" "$WORK_DIR/"
+export LUCIOLE_REPO="$REPO"
+export LUCIOLE_TAG="$LATEST_TAG"
+export LUCIOLE_PKGVER="$PKGVER"
+export LUCIOLE_APP_NAME="$APP_NAME"
+export LUCIOLE_CHOOSER_NAME="$CHOOSER_NAME"
+export LUCIOLE_ICON_NAME="$ICON_NAME"
 
-source_dir = Path(sys.argv[1])
-entries = (
-    ("assets/desktop/dev.noctalia.luciole.desktop", sys.argv[2]),
-    ("assets/desktop/dev.noctalia.luciole-chooser.desktop", sys.argv[3]),
+printf '==> Building Luciole package with makepkg...\n'
+(
+  cd "$WORK_DIR"
+  makepkg --syncdeps --noconfirm --force --cleanbuild
 )
-icon_name = sys.argv[4]
 
-def set_key(lines, key, value, path):
-    indices = [
-        index for index, line in enumerate(lines)
-        if line.partition("=")[0] == key
-    ]
-    if len(indices) != 1:
-        raise SystemExit(
-            f"ERROR: Expected one {key}= entry in {path}, found {len(indices)}."
-        )
-    lines[indices[0]] = f"{key}={value}"
+PACKAGE_ARCH="$(uname -m)"
+package_files=("$WORK_DIR"/luciole-radova-"$PKGVER"-*.pkg.tar.zst)
+if ((${#package_files[@]} != 1)) || [[ ! -f "${package_files[0]}" ]]; then
+  printf 'ERROR: Expected one Luciole .pkg.tar.zst package from makepkg.\n' >&2
+  exit 1
+fi
 
-for relative_path, display_name in entries:
-    path = source_dir / relative_path
-    if not path.is_file():
-        raise SystemExit(f"ERROR: Desktop entry not found: {path}")
-    lines = path.read_text(encoding="utf-8").splitlines()
-    set_key(lines, "Name", display_name, path)
-    set_key(lines, "Icon", icon_name, path)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-PY
-
-printf '==> Configuring and building with Meson/Ninja...\n'
-meson setup "$SOURCE_DIR/build" "$SOURCE_DIR" --prefix=/usr --buildtype=release
-ninja -C "$SOURCE_DIR/build"
-
-printf '==> Installing Luciole...\n'
-run_privileged ninja -C "$SOURCE_DIR/build" install
+PACKAGE_FILE="$SCRIPT_DIR/luciole-radova-${PKGVER}-${PACKAGE_ARCH}.pkg.tar.zst"
+cp -f -- "${package_files[0]}" "$PACKAGE_FILE"
+printf '==> Installing package: %s\n' "$PACKAGE_FILE"
+run_privileged pacman -U --noconfirm \
+  --overwrite '/usr/bin/luciole' \
+  --overwrite '/usr/share/applications/dev.noctalia.luciole*.desktop' \
+  --overwrite '/usr/share/bash-completion/completions/luciole' \
+  --overwrite '/usr/share/dbus-1/services/dev.noctalia.luciole*.service' \
+  --overwrite '/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.luciole.service' \
+  --overwrite '/usr/share/fish/vendor_completions.d/luciole.fish' \
+  --overwrite '/usr/share/icons/hicolor/scalable/apps/dev.noctalia.luciole.svg' \
+  --overwrite '/usr/share/licenses/luciole/*' \
+  --overwrite '/usr/share/luciole/assets/fonts/*' \
+  --overwrite '/usr/share/luciole/assets/translations/*' \
+  --overwrite '/usr/share/xdg-desktop-portal/portals/luciole.portal' \
+  --overwrite '/usr/share/zsh/site-functions/_luciole' \
+  "$PACKAGE_FILE"
 if command -v update-desktop-database >/dev/null 2>&1; then
   run_privileged update-desktop-database /usr/share/applications
 else
   printf 'NOTICE: update-desktop-database not found; skipped desktop cache refresh.\n'
 fi
 
-printf '==> Luciole %s installed as %s.\n' "$LATEST_TAG" "$APP_NAME"
+printf '==> Built %s and installed Luciole %s as %s.\n' "$PACKAGE_FILE" "$LATEST_TAG" "$APP_NAME"
