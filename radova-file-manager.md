@@ -1,18 +1,15 @@
-# radova file manager
+# Radova File Manager
 
-## requirement
+The `PKGBUILD` defines the release source, Radova desktop branding, build,
+and package contents. Update `pkgver` when packaging a new Luciole release.
 
-1. Keep `build-luciole.sh` and `PKGBUILD` together.
-2. Run the script as a regular user, not with `sudo`:
+Build and install from this directory as a regular user:
 
-   ```sh
-   chmod +x build-luciole.sh
-   ./build-luciole.sh
-   ```
+```sh
+makepkg -Csi
+```
 
-The script builds and installs the latest Luciole release with `makepkg`.
-It saves the package beside the script with a short name such as
-`luciole-radova-1.1.0-x86_64.pkg.tar.zst`. The package metadata retains
-the release number and package release. During installation, it replaces
-existing Luciole-owned D-Bus service files, including the portal chooser
-service, without allowing overwrites of unrelated system files.
+`makepkg` builds the package and asks pacman to install it, including its
+dependencies. The package conflicts with upstream `luciole` and the previous
+`luciole-radova` package so their files are replaced through pacman's normal
+package handling rather than forced file overwrites.

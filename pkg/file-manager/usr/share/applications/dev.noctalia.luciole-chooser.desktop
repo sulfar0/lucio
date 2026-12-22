@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=File Chooser
+Exec=luciole --file-chooser-service
+Icon=system-file-manager
+Terminal=false
+NoDisplay=true
